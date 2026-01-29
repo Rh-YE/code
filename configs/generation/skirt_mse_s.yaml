@@ -1,0 +1,160 @@
+3model:
+  base_learning_rate: 5.0e-4
+  target: sgm.models.autoencoder.AutoencodingEngine
+  params:
+    input_key: images
+    monitor: val/loss/mse
+    disc_start_iter: 0
+    with_invvar: True
+    single_dim: False
+    latent_dim: 64
+    with_psf: False
+    random_psf: False
+    expand_psf: False
+    use_mask: True
+    accumulate_grad_batches: 1
+    cat_invvar: False
+    encoder_config:
+      target: sgm.modules.diffusionmodules.model.Encoder
+      params:
+        # attn_type: vanilla-xformers
+        attn_type: none
+        double_z: true
+        z_channels: 80
+        resolution: 64 # 这个必须要和目标图片一样
+        in_channels: 1
+        out_ch: 1
+        ch: 128
+        ch_mult: [1,2,4]
+        num_res_blocks: 2
+        # attn_resolutions: [48, 24, 12, 6]
+        attn_resolutions: []
+        # use_linear_attn: True
+        dropout: 0.0
+        single_dim: ${model.params.single_dim}
+        latent_dim: ${model.params.latent_dim}
+        stylegan_act: False
+        softplus_out: True
+    decoder_config:
+      target: sgm.modules.diffusionmodules.model.Decoder
+      params: ${model.params.encoder_config.params}
+
+    regularizer_config:
+      target: sgm.modules.autoencoding.regularizers.DiagonalGaussianRegularizer
+
+    loss_config:
+      target: sgm.modules.autoencoding.losses.DiscVAELoss
+      params:
+        learn_logvar: False
+        loss_type: mse
+        use_mask: ${model.params.use_mask}
+        use_random_perceptual: True
+        mask_rules:
+          images_min: -1
+          # images_max: 9.7
+          # invvar_min: 1000
+          # invvar_max: 10000000
+        regularization_weights:
+          kl_loss: 0.0001
+        cat_invvar: True
+        ssim_weight: 0
+        multiscale_chi2_weight: 0
+        multiscale_levels: 3
+        disc_in_channels: 3
+        perceptual_weight: 0
+        disc_start: 1000
+        disc_weight: 0
+data:
+  target: sgm.data.datamodule.DataModule
+  params:
+    train:
+      dataset:
+        path: 
+        - Anonymize/dataset/skirt_sky23_rn3_n2_r1/train
+        image_folder: images
+        error_folder: rms
+        error_type: rms
+        use_labels: false
+        reproj_wcs: false
+        match_files: false
+        normalize: false
+        # sample_ratio: 0.0001
+        crop: true
+        random_crop: false
+        random_rotation: false
+        target_w: ${model.params.encoder_config.params.resolution}
+        target_h: ${model.params.encoder_config.params.resolution}
+        # sample_ratio: 0.1
+      loader:
+        batch_size: 32
+        num_workers: 8
+        pin_memory: true
+        persistent_workers: true
+        prefetch_factor: 3
+    validation:
+      dataset:
+        path: 
+        - Anonymize/dataset/skirt_sky23_rn3_n2_r1/valid
+        image_folder: ${data.params.train.dataset.image_folder}
+        error_folder: ${data.params.train.dataset.error_folder}
+        error_type: ${data.params.train.dataset.error_type}
+        use_labels: false
+        reproj_wcs: false
+        match_files: false
+        # sample_ratio: 0.3
+        normalize: false
+        crop: ${data.params.train.dataset.crop}
+        random_crop: false
+        target_w: ${model.params.encoder_config.params.resolution}
+        target_h: ${model.params.encoder_config.params.resolution}
+      loader:
+        batch_size: 32
+        num_workers: 8
+        pin_memory: true
+        persistent_workers: true
+        # prefetch_factor: 12
+
+
+
+lightning:
+  strategy:
+    target: pytorch_lightning.strategies.DDPStrategy
+    params:
+      find_unused_parameters: False  # 设置为True
+
+  modelcheckpoint:
+    params:
+      save_top_k: 1
+      save_last: True               # 始终保存最新的权重为 last.ckpt
+  callbacks:
+    metrics_over_trainsteps_checkpoint:
+      params:
+        every_n_train_steps: 10000
+
+    image_logger:
+      target: main.ImageLogger
+      params:
+        disabled: False  # 是否禁用。
+        rescale: False
+        enable_autocast: False  # 是否启用自动混合精度。
+        batch_frequency: 1000  # 批处理频率。
+        max_images: 64  # 最大图像数。
+        increase_log_steps: False  # 是否增加日志记录步数。
+        log_first_step: False  # 是否记录第一个步骤。
+        log_images_kwargs:
+          use_ema_scope: False  # 是否使用EMA范围。
+          N: 64  # 图像数量。
+          n_rows: 8  # 每行图像数量。
+
+    checkpoint_linker:
+      params:
+        link_interval: 500  # 与主保存间隔同步
+
+  trainer:
+    # devices: 0,1,2,3,4,5,6,7
+    devices: 0,
+    limit_val_batches: 100
+    benchmark: False
+    check_val_every_n_epoch: 1      # 每一轮结束后都进行验证
+    num_sanity_val_steps: 2         # 训练前运行2个 batch 验证，确保代码不报错
+    max_epochs: 40
